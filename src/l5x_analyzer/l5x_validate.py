@@ -16,6 +16,8 @@ Checks
   aoi-operand-count   a call to an Add-On Instruction has a different number of operands than the
                       definition requires (instance + every Required parameter)
   unbound-operand     a '?' placeholder operand in a rung
+  text-length         a RevisionNote / Description / rung or ST-line comment is longer than the
+                      conservative limit below; over-long text crashes Studio 5000 on import
   unknown-tag         (warning) a tag referenced by a NEW or CHANGED rung isn't defined anywhere
                       in the controller, its program, or the module list
 """
@@ -32,13 +34,28 @@ _CDATA_ELEMENTS = ("Text", "Line", "Comment", "Description", "DefaultData", "Dat
 _ELEM_RE = re.compile(r"<(%s)\b([^>/]*)>(.*?)</\1>" % "|".join(_CDATA_ELEMENTS), re.S)
 
 
+# Studio 5000 V37 crashes ("Logix Designer Fatal Error", RxE_AF_CPP_EXCEPTION_PRIMARY_THREAD) or rejects the
+# import when a text field is too long. Evidence: an AOI RevisionNote of 1300 chars crashed it and so did
+# 1971; 938 imported fine. A Description over ~255 fails with "Text may be too long"; the largest rung
+# comment known to import is 1149. The exact limits are unknown, so these are deliberately conservative.
+# Keep in step with templates/PLC_Copilot_Workspace/l5x_limit_check.py.
+TEXT_LIMITS = (
+    # (label, regex capturing the CDATA text, max chars)
+    ("RevisionNote", re.compile(r"<RevisionNote>\s*<!\[CDATA\[(.*?)\]\]>", re.S), 600),
+    ("Description", re.compile(r"<Description>\s*<!\[CDATA\[(.*?)\]\]>", re.S), 230),
+    ("rung/line Comment", re.compile(r"<Comment>\s*<!\[CDATA\[(.*?)\]\]>", re.S), 1150),
+    ("tag operand Comment", re.compile(r'<Comment Operand="[^"]*">\s*<!\[CDATA\[(.*?)\]\]>', re.S), 230),
+    ("ST Line", re.compile(r'<Line Number="\d+">\s*<!\[CDATA\[(.*?)\]\]>', re.S), 1150),
+)
+
+
 def _issue(severity: str, code: str, where: str, message: str) -> Dict[str, str]:
     return {"severity": severity, "code": code, "where": where, "message": message}
 
 
 def _key(i: Dict[str, str]) -> Tuple[str, str, str]:
     # CDATA problems are located by line number, which shifts whenever lines are inserted above them.
-    where = "" if i["code"] == "cdata-missing" else i["where"]
+    where = "" if i["code"] in ("cdata-missing", "text-length") else i["where"]
     return (i["code"], where, i["message"])
 
 
@@ -124,6 +141,19 @@ def check_cdata(raw: str) -> List[Dict[str, str]]:
         line = raw.count("\n", 0, m.start()) + 1
         issues.append(_issue("error", "cdata-missing", f"line {line} <{m.group(1)}>",
                              f"text of <{m.group(1)}> is not in a CDATA section: {stripped[:60]!r}"))
+    return issues
+
+
+def check_text_lengths(raw: str) -> List[Dict[str, str]]:
+    """Text fields longer than TEXT_LIMITS allows (they crash or fail the Studio 5000 import)."""
+    issues = []
+    for label, rx, limit in TEXT_LIMITS:
+        for m in rx.finditer(raw):
+            n = len(m.group(1))
+            if n > limit:
+                line = raw.count("\n", 0, m.start()) + 1
+                issues.append(_issue("error", "text-length", f"line {line} <{label}>",
+                                     f"{label} is {n} chars (limit {limit}): {m.group(1)[:50]!r}"))
     return issues
 
 
@@ -227,8 +257,8 @@ def validate_changes(baseline_path: str, edited_path: str) -> Dict[str, Any]:
     base = _load(base_raw)
 
     changes = changed_routines(base, edited)
-    edited_issues = check_cdata(edit_raw) + check_controller(edited)
-    base_issues = check_cdata(base_raw) + check_controller(base)
+    edited_issues = check_cdata(edit_raw) + check_text_lengths(edit_raw) + check_controller(edited)
+    base_issues = check_cdata(base_raw) + check_text_lengths(base_raw) + check_controller(base)
     base_keys = {_key(i) for i in base_issues}
 
     introduced = [i for i in edited_issues if _key(i) not in base_keys and i["severity"] == "error"]

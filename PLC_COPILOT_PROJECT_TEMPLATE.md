@@ -59,7 +59,13 @@ so a suggested reuse isn't mistaken for a drop-in port.
 
 ## `CLAUDE.md` template
 
-Copy this into the new project's root and fill in the bracketed parts:
+Copy this into the new project's root and fill in the bracketed parts. This is the short version. The
+maintained, fuller template is [templates/PLC_Copilot_Workspace/CLAUDE.template.md](templates/PLC_Copilot_Workspace/CLAUDE.template.md)
+(with a ready-made folder tree). It also carries the **L5X text length limits** (over-long
+`RevisionNote`, `Description` and comment text crashes Studio 5000 on import; run
+`templates/PLC_Copilot_Workspace/l5x_limit_check.py` before importing any generated L5X), the L5X handling
+rules, and the optional shared-library, Emulate3D and AutoCAD sections. Start from that one; when the two
+differ it wins.
 
 ```markdown
 # PLC Copilot (<ProjectName>)
