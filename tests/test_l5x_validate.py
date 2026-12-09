@@ -11,6 +11,8 @@ over every AOI call in a real Studio export when one is present).
     the TEST project: MDR_Control_AOI calls with 10 operands instead of 8)
   * CDATA stripped (the damage an XML-library round trip does) -> blocking error
   * rung numbering gap / missing ';' / unbalanced brackets -> blocking error
+  * RevisionNote / Description / comment over the Studio 5000 text-length limits -> blocking error
+    (pre-existing over-long text in the baseline does not block)
   * malformed XML -> blocking error
   * problems already present in the BASELINE are reported as pre-existing and do not block
   * moving rungs around without changing their text is not reported as a change
@@ -146,14 +148,39 @@ def main():
         check("a CDATA problem that was already in the baseline stays pre-existing after line numbers shift",
               r["ok"] and "cdata-missing" in codes(r["preexisting_errors"]))
 
+        print("\n=== text-length limits (over-long text crashes the Studio 5000 import) ===")
+        note = lambda n: f"<RevisionNote>\n<![CDATA[{'x' * n}]]>\n</RevisionNote>"
+        desc = lambda n: f"<Description>\n<![CDATA[{'d' * n}]]>\n</Description>"
+        cmt = lambda n: f"<Comment>\n<![CDATA[{'c' * n}]]>\n</Comment>"
+        for label, ok_text, bad_text, hint in (
+                ("RevisionNote 600 ok / 601 over", note(600), note(601), "RevisionNote"),
+                ("Description 230 ok / 231 over", desc(230), desc(231), "Description"),
+                ("rung Comment 1150 ok / 1151 over", cmt(1150), cmt(1151), "Comment")):
+            check(f"{label}: at the limit is clean", not v.check_text_lengths(ok_text))
+            found = v.check_text_lengths(bad_text)
+            check(f"{label}: over the limit -> 'text-length' error",
+                  len(found) == 1 and found[0]["code"] == "text-length" and hint in found[0]["message"])
+        edit_long = base.replace("<DataTypes/>", "<DataTypes/>\r\n" + note(1971), 1)
+        r = run(edit_long)
+        check(f"a 1971-char RevisionNote added by an edit is blocked ({codes(r['introduced_errors'])})",
+              not r["ok"] and "text-length" in codes(r["introduced_errors"]))
+        lt_base = tmp / "longnote_base.L5X"
+        lt_base.write_bytes(edit_long.encode("utf-8"))
+        edit_more, _ = ed.splice_rungs(edit_long, "Main", [{"text": "NOP();"}], position=0)
+        r = run(edit_more, baseline=lt_base)
+        check("an over-long note already in the baseline stays pre-existing and does not block",
+              r["ok"] and "text-length" in codes(r["preexisting_errors"]))
+
         print("\n=== no false positives on a real Studio export ===")
         real = Path(__file__).resolve().parents[2] / "Claude Directory" / "PLC_Copilot" / "THD_LG_CP2.L5X"
         if not real.exists():
             print("  SKIPPED - no real L5X export found next to the project")
         else:
             r = v.validate_changes(str(real), str(real))
+            # Over-long text (text-length) is a genuine finding about the file, not a false positive, so it
+            # is allowed here; any other pre-existing problem still fails the check.
             check(f"real project validates clean against itself ({r['summary']})",
-                  r["ok"] and not r["preexisting_errors"])
+                  r["ok"] and all(i["code"] == "text-length" for i in r["preexisting_errors"]))
             text = real.read_bytes().decode("utf-8")
             import re
             prog = re.search(r'<Program\b[^>]*\bName="([^"]+)"', text).group(1)
