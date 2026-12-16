@@ -24,10 +24,23 @@ provider tools.
 
 ---
 
+> **Tested on Ignition 8.3.11 (2026-12-16): sections 1-3.** The scripts below are the tested versions.
+> Four problems in earlier versions of this guide are fixed:
+> 1. In 8.3, `request['data']` is **already a dict** for a JSON body. Calling `json.loads` on it raises
+>    `TypeError: expected string or buffer`. The scripts now decode only if it is a string.
+> 2. `system.tag.getConfiguration` takes **one path string**, not a list.
+> 3. `system.tag.configure` needs the base path with brackets (`[default]`), not the bare provider name.
+> 4. Anything returned from a script must be plain Python types. A Java object (tag configuration, quality
+>    codes) makes WebDev answer **HTTP 200 with an empty body**, which the client reports as
+>    `Expecting value: line 1 column 1`. The scripts convert before returning.
+> Sections 4 (tag history) and 5 (script execution) only had the request-body fix applied and were not re-tested.
+> `listUDTTypes` was rewritten to walk `getConfiguration` (the old `system.tag.browse` call returned 500).
+
 ## Prerequisites
 
 - Ignition 8.x with the **WebDev module** installed and licensed
-- A project on the gateway to host the WebDev resources (e.g. `Global`)
+- A project on the gateway to host the WebDev resources (e.g. `Global`). For an offline/dev gateway you can import a
+  dedicated project instead of pasting by hand, see [offline-gateway-walkthrough.md](offline-gateway-walkthrough.md)
 - Appropriate user permissions to create WebDev resources in the Designer
 
 ## How to Deploy a WebDev Script
@@ -35,7 +48,8 @@ provider tools.
 1. Open the Ignition Designer and connect to your gateway
 2. In the Project Browser, expand **WebDev**
 3. Right-click to create a **New Resource** at the desired path
-4. Paste the script from this guide into the resource's `doPost` handler
+4. Set the resource's **HTTP method dropdown to `doPost`** (in 8.3 line 1 of the editor is locked to the selected
+   method), delete the sample body and paste the script. A resource left on `doGet` answers `405 Method Not Allowed`
 5. Save and publish the project
 
 Each WebDev resource handles `POST` requests with a JSON body.
@@ -48,10 +62,11 @@ This endpoint backs `read_tags` and `write_tag`.
 
 ```python
 # doPost handler
-import json
-
 def doPost(request, session):
-    data = json.loads(request['data'])
+    import json
+    data = request['data']
+    if isinstance(data, basestring):
+        data = json.loads(data)
 
     if 'paths' in data:
         # Read multiple tags
@@ -96,25 +111,36 @@ This endpoint backs `get_tag_config`, `create_tags`, `edit_tags`, `delete_tags`,
 
 ```python
 # doPost handler
-import json
-
 def doPost(request, session):
-    data = json.loads(request['data'])
+    import json
+    data = request['data']
+    if isinstance(data, basestring):
+        data = json.loads(data)
     action = data.get('action')
+
+    def _plain(o):
+        if o is None or isinstance(o, (bool, int, long, float, basestring)):
+            return o
+        if hasattr(o, 'items'):
+            return dict((unicode(k), _plain(v)) for k, v in o.items())
+        if hasattr(o, '__iter__'):
+            return [_plain(x) for x in o]
+        return unicode(o)
 
     if action == 'getConfig':
         tag_path = data['tagPath']
-        tags = system.tag.getConfiguration([tag_path], False)
+        tags = system.tag.getConfiguration(tag_path, False)
         if tags:
-            return {'json': tags[0]}
+            return {'json': _plain(tags[0])}
         return {'json': {'error': 'Tag not found: ' + tag_path}, 'response': {'code': 404}}
 
     elif action == 'configure':
         tags_config = data['tags']
         edit_mode = data.get('editMode', 'm')
         provider = data.get('provider', 'default')
-        result = system.tag.configure(provider, tags_config, edit_mode)
-        return {'json': {'status': 'ok', 'results': result}}
+        base = provider if provider.startswith('[') else '[' + provider + ']'
+        result = system.tag.configure(base, tags_config, edit_mode)
+        return {'json': {'status': 'ok', 'results': [unicode(r) for r in result]}}
 
     elif action == 'deleteTags':
         tag_paths = data['tagPaths']
@@ -124,15 +150,25 @@ def doPost(request, session):
     elif action == 'listUDTTypes':
         provider = data.get('provider', 'default')
         # Browse the _types_ folder to list UDT definitions
-        results = system.tag.browse('[' + provider + ']_types_', {'tagType': 'UdtType'})
-        types = [{'name': r.name, 'path': str(r.fullPath)} for r in results.getResults()]
+        base = '[' + provider + ']_types_'
+        cfg = system.tag.getConfiguration(base, True)
+        types = []
+        def _walk(node, prefix):
+            for c in node.get('tags', []) or []:
+                nm = unicode(c['name'])
+                if unicode(c.get('tagType')) == 'UdtType':
+                    types.append({'name': nm, 'path': base + '/' + prefix + nm})
+                elif unicode(c.get('tagType')) == 'Folder':
+                    _walk(c, prefix + nm + '/')
+        if cfg:
+            _walk(cfg[0], '')
         return {'json': types}
 
     elif action == 'getUDTDefinition':
         udt_path = data['udtPath']
-        tags = system.tag.getConfiguration([udt_path], True)
+        tags = system.tag.getConfiguration(udt_path, True)
         if tags:
-            return {'json': tags[0]}
+            return {'json': _plain(tags[0])}
         return {'json': {'error': 'UDT not found: ' + udt_path}, 'response': {'code': 404}}
 
     else:
@@ -152,19 +188,20 @@ This endpoint backs `get_active_alarms`, `get_alarm_history`, and `acknowledge_a
 
 ```python
 # doPost handler
-import json
-from java.util import Date
-from java.text import SimpleDateFormat
-
-def _parse_iso(iso_str):
-    """Parse ISO 8601 string to Java Date."""
-    if iso_str is None:
-        return None
-    fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssX")
-    return fmt.parse(iso_str)
-
 def doPost(request, session):
-    data = json.loads(request['data'])
+    import json
+    from java.util import Date
+    from java.text import SimpleDateFormat
+
+    def _parse_iso(iso_str):
+        if iso_str is None:
+            return None
+        fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssX")
+        return fmt.parse(iso_str)
+
+    data = request['data']
+    if isinstance(data, basestring):
+        data = json.loads(data)
     action = data.get('action')
 
     if action == 'getActive':
@@ -244,7 +281,9 @@ def _parse_iso(iso_str):
     return fmt.parse(iso_str)
 
 def doPost(request, session):
-    data = json.loads(request['data'])
+    data = request['data']
+    if isinstance(data, basestring):
+        data = json.loads(data)
     tag_paths = data['tagPaths']
     start_time = _parse_iso(data['startTime'])
     end_time = _parse_iso(data['endTime'])
@@ -307,7 +346,9 @@ import traceback
 logger = system.util.getLogger('GatewayAPI.scriptExec')
 
 def doPost(request, session):
-    data = json.loads(request['data'])
+    data = request['data']
+    if isinstance(data, basestring):
+        data = json.loads(data)
     script = data.get('script', '')
     timeout_secs = min(data.get('timeoutSecs', 10), 60)
     dry_run = data.get('dryRun', False)

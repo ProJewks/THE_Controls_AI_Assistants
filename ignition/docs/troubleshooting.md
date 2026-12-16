@@ -4,6 +4,7 @@ This guide helps you diagnose and resolve common issues with the Ignition MCP Se
 
 ## Table of Contents
 
+- [WebDev Endpoint Errors](#webdev-endpoint-errors)
 - [Quick Diagnostics](#quick-diagnostics)
 - [Installation Issues](#installation-issues)
 - [Connection Problems](#connection-problems)
@@ -80,6 +81,26 @@ env | grep IGNITION_MCP
 ls -la .env
 cat .env | head -5
 ```
+
+## WebDev Endpoint Errors
+
+Tools backed by the WebDev scripts (see [webdev-setup.md](webdev-setup.md)) fail with these symptoms:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `401` on every call | API key not recognised, restore wiped it, key missing `KeyName:` prefix, or the server was not restarted after editing `.env` | Recreate the key, use `KeyName:secret`, restart the MCP server |
+| `403` | Key recognised but its security level does not allow the call | Assign a sufficient security level to the key |
+| `404` from native REST tools (`list_project_resources`, ...) | Endpoint not available on that gateway version | Read the project export or backup zip directly |
+| `405 Method Not Allowed` from `/system/webdev/...` | The WebDev resource exists but `doPost` is not the enabled handler | Set the HTTP method to `doPost` (or import the project from `webdev/build_webdev_project.py`) |
+| `500` and `TypeError: expected string or buffer, but got <type 'dict'>` in the gateway log | Old script called `json.loads` on `request['data']`, which is already a dict in 8.3 | Use the scripts in `webdev/` |
+| `500` and `TagPathFormatException: Invalid source or array specification` | `system.tag.getConfiguration` was given a list | Pass one path string |
+| `Expecting value: line 1 column 1 (char 0)` | The script returned a Java object, so WebDev answered 200 with an empty body | Convert to plain Python types before returning |
+| `create_tags` returns Good but the tag is in a folder named `default` | `configure` was given the bare provider name as base path | Base path must be `[default]` |
+| `Bad_NodeIdUnknown` from `read_tags` | Offline gateway has no PLC behind the device | Expected on a dev copy |
+
+Read the gateway log for the real error: `get_gateway_logs` with `level=ERROR`, logger `WebDev.PythonResource`.
+
+---
 
 ## Installation Issues
 

@@ -117,7 +117,8 @@ Tools that require WebDev endpoints:
 - **Script execution**: `run_gateway_script` → `IGNITION_MCP_WEBDEV_SCRIPT_EXEC_ENDPOINT` + `IGNITION_MCP_ENABLE_SCRIPT_EXECUTION=true`
 
 If a WebDev endpoint is not configured, the relevant tools return a clear error with setup instructions.
-See [docs/webdev-setup.md](docs/webdev-setup.md) for gateway-side deployment scripts.
+See [docs/webdev-setup.md](docs/webdev-setup.md) for gateway-side deployment scripts, and
+[docs/offline-gateway-walkthrough.md](docs/offline-gateway-walkthrough.md) for setting this up against a dev copy of a gateway.
 
 ## Testing
 
@@ -154,6 +155,7 @@ tests/
     test_integration.py            # Live gateway tests (skipped by default)
 docs/
     webdev-setup.md                # WebDev script deployment guide
+    offline-gateway-walkthrough.md # dev gateway: API key, WebDev project import, alarm tags
     api-reference.md               # Full tool reference
 ```
 
